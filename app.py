@@ -1,53 +1,43 @@
 import streamlit as st
 import streamlit.components.v1 as components
-import urllib.request
 
 st.set_page_config(page_title="Mini Block Builder", layout="wide")
 
 st.title("🧱 Mini 3D Block Builder")
 st.write("**Controls:** Click inside the game screen to play. **W A S D** to walk | **Space** to jump | **Left-Click** to break block | **Right-Click** to place block | **1-4** to switch blocks | **ESC** to unlock mouse.")
 
-@st.cache_data
-def get_three_js():
-    parts = ["https://", "cloudflare.com", "/ajax/libs/", "three.js/", "r128/", "three.min.js"]
-    url = "".join(parts)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=10) as response:
-        return response.read().decode("utf-8")
-
-three_js_code = get_three_js()
-
-game_html = f"""
+game_html = """
 <!DOCTYPE html>
 <html>
 <head>
   <style>
-    body {{ margin: 0; overflow: hidden; background-color: #87CEEB; font-family: sans-serif; }}
-    #crosshair {{
+    body { margin: 0; overflow: hidden; background-color: #87CEEB; font-family: sans-serif; user-select: none; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #crosshair {
       position: absolute; top: 50%; left: 50%;
-      width: 16px; height: 16px;
-      margin-top: -8px; margin-left: -8px;
-      color: white; font-size: 20px; text-align: center; line-height: 16px;
+      width: 20px; height: 20px;
+      margin-top: -10px; margin-left: -10px;
+      color: white; font-size: 22px; text-align: center; line-height: 20px;
       pointer-events: none; text-shadow: 1px 1px 2px black;
-    }}
-    #hotbar {{
+    }
+    #hotbar {
       position: absolute; bottom: 15px; left: 50%;
       transform: translateX(-50%);
       display: flex; gap: 8px;
-      background: rgba(0,0,0,0.6); padding: 8px; border-radius: 8px;
-    }}
-    .slot {{
+      background: rgba(0,0,0,0.65); padding: 8px; border-radius: 8px;
+    }
+    .slot {
       width: 55px; height: 55px; border: 3px solid #555;
       display: flex; align-items: center; justify-content: center;
       color: white; font-size: 12px; font-weight: bold; text-align: center;
       border-radius: 4px;
-    }}
-    .active {{ border-color: #FFD700; transform: scale(1.08); }}
-    #instructions {{
+    }
+    .active { border-color: #FFD700; transform: scale(1.08); }
+    #instructions {
       position: absolute; top: 10px; left: 10px;
-      background: rgba(0,0,0,0.6); color: white;
+      background: rgba(0,0,0,0.65); color: white;
       padding: 8px 12px; border-radius: 6px; font-size: 13px;
-    }}
+    }
   </style>
 </head>
 <body>
@@ -59,152 +49,222 @@ game_html = f"""
     <div id="slot3" class="slot" style="background:#9E9E9E;">3<br>Stone</div>
     <div id="slot4" class="slot" style="background:#D84315;">4<br>Brick</div>
   </div>
+  <canvas id="gameCanvas"></canvas>
 
   <script>
-    {three_js_code}
-  </script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
 
-  <script>
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x87CEEB);
-    scene.fog = new THREE.Fog(0x87CEEB, 15, 55);
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
 
-    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-    const renderer = new THREE.WebGLRenderer({{ antialias: true }});
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    document.body.appendChild(renderer.domElement);
+    // Block Colors (Top, Side1, Side2)
+    const blockPalette = {
+      1: { top: '#58C45C', front: '#43A047', side: '#388E3C' }, // Grass
+      2: { top: '#8D6E63', front: '#795548', side: '#6D4C41' }, // Dirt
+      3: { top: '#BDBDBD', front: '#9E9E9E', side: '#757575' }, // Stone
+      4: { top: '#E64A19', front: '#D84315', side: '#BF360C' }  // Brick
+    };
 
-    // Lighting
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
-    scene.add(ambientLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.6);
-    dirLight.position.set(10, 20, 10);
-    scene.add(dirLight);
-
-    // Block Materials
-    const materials = {{
-      1: new THREE.MeshLambertMaterial({{ color: 0x4CAF50 }}), // Grass
-      2: new THREE.MeshLambertMaterial({{ color: 0x8D6E63 }}), // Dirt
-      3: new THREE.MeshLambertMaterial({{ color: 0x9E9E9E }}), // Stone
-      4: new THREE.MeshLambertMaterial({{ color: 0xD84315 }})  // Brick
-    }};
     let selectedBlock = 1;
+    const world = new Map();
 
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const blocks = [];
+    function key(x, y, z) { return `${x},${y},${z}`; }
+    function setBlock(x, y, z, type) { world.set(key(x, y, z), { x, y, z, type }); }
+    function delBlock(x, y, z) { world.delete(key(x, y, z)); }
 
-    function addBlock(x, y, z, type) {{
-      const mesh = new THREE.Mesh(boxGeo, materials[type]);
-      mesh.position.set(x, y, z);
-      const edges = new THREE.EdgesGeometry(boxGeo);
-      const line = new THREE.LineSegments(
-        edges,
-        new THREE.LineBasicMaterial({{ color: 0x000000, transparent: true, opacity: 0.2 }})
-      );
-      mesh.add(line);
-      scene.add(mesh);
-      blocks.push(mesh);
-    }}
+    // Create 14x14 Grass Island
+    for (let x = -7; x <= 7; x++) {
+      for (let z = -7; z <= 7; z++) {
+        setBlock(x, 0, z, 1);
+      }
+    }
+    // Add a starter mini pillar so you see 3D depth right away
+    setBlock(0, 1, -2, 4);
+    setBlock(1, 1, -2, 3);
+    setBlock(0, 2, -2, 4);
 
-    // Build initial 16x16 island
-    for (let x = -8; x < 8; x++) {{
-      for (let z = -8; z < 8; z++) {{
-        addBlock(x, 0, z, 1);
-        addBlock(x, -1, z, 2);
-      }}
-    }}
+    // Player Camera State
+    const player = { x: 0, y: 2.5, z: 5, yaw: 0, pitch: -0.25, vy: 0, grounded: false };
+    const keys = {};
 
-    // Player Movement & Camera
-    camera.position.set(0, 2.5, 5);
-    let yaw = 0, pitch = -0.25;
-    camera.rotation.order = 'YXZ';
-    camera.rotation.y = yaw;
-    camera.rotation.x = pitch;
+    canvas.addEventListener('click', () => {
+      if (document.pointerLockElement !== canvas) {
+        canvas.requestPointerLock();
+      }
+    });
 
-    let velocityY = 0;
-    let canJump = false;
-    const keys = {{}};
+    document.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement === canvas) {
+        player.yaw -= e.movementX * 0.0025;
+        player.pitch -= e.movementY * 0.0025;
+        player.pitch = Math.max(-1.4, Math.min(1.4, player.pitch));
+      }
+    });
 
-    document.body.addEventListener('click', () => {{
-      if (document.body.requestPointerLock) {{
-        document.body.requestPointerLock();
-      }}
-    }});
-
-    document.addEventListener('mousemove', (e) => {{
-      if (document.pointerLockElement === document.body) {{
-        yaw -= e.movementX * 0.002;
-        pitch -= e.movementY * 0.002;
-        pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
-        camera.rotation.y = yaw;
-        camera.rotation.x = pitch;
-      }}
-    }});
-
-    document.addEventListener('keydown', (e) => {{
+    document.addEventListener('keydown', (e) => {
       keys[e.code] = true;
-      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {{
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
         selectedBlock = parseInt(e.code.replace('Digit', ''));
         document.querySelectorAll('.slot').forEach(s => s.classList.remove('active'));
         document.getElementById('slot' + selectedBlock).classList.add('active');
-      }}
-    }});
-    document.addEventListener('keyup', (e) => {{ keys[e.code] = false; }});
+      }
+    });
+    document.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
-    // Place and Break Blocks
-    const raycaster = new THREE.Raycaster();
-    window.addEventListener('mousedown', (e) => {{
-      if (document.pointerLockElement !== document.body) return;
-      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
-      const hits = raycaster.intersectObjects(blocks);
-      if (hits.length > 0 && hits[0].distance < 7) {{
-        const hit = hits[0];
-        if (e.button === 0) {{
-          scene.remove(hit.object);
-          blocks.splice(blocks.indexOf(hit.object), 1);
-        }} else if (e.button === 2) {{
-          const pos = hit.object.position.clone().add(hit.face.normal);
-          addBlock(pos.x, pos.y, pos.z, selectedBlock);
-        }}
-      }}
-    }});
+    // Raycast for breaking/placing blocks
+    function raycast() {
+      const dx = -Math.sin(player.yaw) * Math.cos(player.pitch);
+      const dy = Math.sin(player.pitch);
+      const dz = -Math.cos(player.yaw) * Math.cos(player.pitch);
+
+      let prev = null;
+      for (let t = 0.2; t < 7.0; t += 0.05) {
+        const bx = Math.round(player.x + dx * t);
+        const by = Math.round(player.y + dy * t);
+        const bz = Math.round(player.z + dz * t);
+        const k = key(bx, by, bz);
+        if (world.has(k)) {
+          return { hit: { x: bx, y: by, z: bz }, place: prev };
+        }
+        prev = { x: bx, y: by, z: bz };
+      }
+      return null;
+    }
+
+    window.addEventListener('mousedown', (e) => {
+      if (document.pointerLockElement !== canvas) return;
+      const target = raycast();
+      if (!target) return;
+      if (e.button === 0) {
+        delBlock(target.hit.x, target.hit.y, target.hit.z);
+      } else if (e.button === 2 && target.place) {
+        setBlock(target.place.x, target.place.y, target.place.z, selectedBlock);
+      }
+    });
     window.addEventListener('contextmenu', e => e.preventDefault());
 
-    // Game Loop
-    function animate() {{
-      requestAnimationFrame(animate);
-      const speed = 0.08;
-      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    // 3D Projection Math
+    function project(vx, vy, vz) {
+      let x = vx - player.x;
+      let y = vy - player.y;
+      let z = vz - player.z;
 
-      if (keys['KeyW']) camera.position.addScaledVector(forward, speed);
-      if (keys['KeyS']) camera.position.addScaledVector(forward, -speed);
-      if (keys['KeyA']) camera.position.addScaledVector(right, -speed);
-      if (keys['KeyD']) camera.position.addScaledVector(right, speed);
+      const cosY = Math.cos(-player.yaw), sinY = Math.sin(-player.yaw);
+      let rx = x * cosY - z * sinY;
+      let rz = x * sinY + z * cosY;
 
-      if (keys['Space'] && canJump) {{
-        velocityY = 0.15;
-        canJump = false;
-      }}
+      const cosP = Math.cos(-player.pitch), sinP = Math.sin(-player.pitch);
+      let ry = y * cosP - rz * sinP;
+      let fz = y * sinP + rz * cosP;
 
-      velocityY -= 0.008;
-      camera.position.y += velocityY;
+      if (fz >= -0.1) return null; // Behind camera
+      const fov = canvas.height * 0.85;
+      const sx = canvas.width / 2 + (rx / -fz) * fov;
+      const sy = canvas.height / 2 - (ry / -fz) * fov;
+      return { sx, sy, depth: -fz };
+    }
 
-      if (camera.position.y < 2.2) {{
-        camera.position.y = 2.2;
-        velocityY = 0;
-        canJump = true;
-      }}
+    const cubeFaces = [
+      { dir: [0, 1, 0], shade: 'top',   verts: [[-0.5,0.5,-0.5],[0.5,0.5,-0.5],[0.5,0.5,0.5],[-0.5,0.5,0.5]] },
+      { dir: [0,-1, 0], shade: 'side',  verts: [[-0.5,-0.5,0.5],[0.5,-0.5,0.5],[0.5,-0.5,-0.5],[-0.5,-0.5,-0.5]] },
+      { dir: [0, 0, 1], shade: 'front', verts: [[-0.5,-0.5,0.5],[-0.5,0.5,0.5],[0.5,0.5,0.5],[0.5,-0.5,0.5]] },
+      { dir: [0, 0,-1], shade: 'front', verts: [[0.5,-0.5,-0.5],[0.5,0.5,-0.5],[-0.5,0.5,-0.5],[-0.5,-0.5,-0.5]] },
+      { dir: [1, 0, 0], shade: 'side',  verts: [[0.5,-0.5,0.5],[0.5,0.5,0.5],[0.5,0.5,-0.5],[0.5,-0.5,-0.5]] },
+      { dir: [-1,0, 0], shade: 'side',  verts: [[-0.5,-0.5,-0.5],[-0.5,0.5,-0.5],[-0.5,0.5,0.5],[-0.5,-0.5,0.5]] }
+    ];
 
-      renderer.render(scene, camera);
-    }}
-    animate();
+    function updateAndRender() {
+      // Movement
+      const speed = 0.09;
+      const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+      const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
 
-    window.addEventListener('resize', () => {{
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    }});
+      if (keys['KeyW']) { player.x += fx * speed; player.z += fz * speed; }
+      if (keys['KeyS']) { player.x -= fx * speed; player.z -= fz * speed; }
+      if (keys['KeyA']) { player.x -= rx * speed; player.z -= rz * speed; }
+      if (keys['KeyD']) { player.x += rx * speed; player.z += rz * speed; }
+
+      if (keys['Space'] && player.grounded) {
+        player.vy = 0.16;
+        player.grounded = false;
+      }
+
+      player.vy -= 0.008;
+      player.y += player.vy;
+      if (player.y < 2.2) {
+        player.y = 2.2;
+        player.vy = 0;
+        player.grounded = true;
+      }
+
+      // Clear Sky
+      ctx.fillStyle = '#87CEEB';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Collect visible block faces
+      const renderList = [];
+      const target = raycast();
+
+      world.forEach((b) => {
+        const colors = blockPalette[b.type];
+        const isTarget = target && target.hit.x === b.x && target.hit.y === b.y && target.hit.z === b.z;
+
+        for (const face of cubeFaces) {
+          // Backface culling (skip faces pointing away from camera)
+          const cx = b.x + face.dir[0] * 0.5 - player.x;
+          const cy = b.y + face.dir[1] * 0.5 - player.y;
+          const cz = b.z + face.dir[2] * 0.5 - player.z;
+          if (cx * face.dir[0] + cy * face.dir[1] + cz * face.dir[2] >= 0) continue;
+
+          // Neighbor occlusion (skip hidden interior faces)
+          if (world.has(key(b.x + face.dir[0], b.y + face.dir[1], b.z + face.dir[2]))) continue;
+
+          const pts = [];
+          let avgDepth = 0;
+          let valid = true;
+          for (const v of face.verts) {
+            const p = project(b.x + v[0], b.y + v[1], b.z + v[2]);
+            if (!p) { valid = false; break; }
+            pts.push(p);
+            avgDepth += p.depth;
+          }
+          if (valid) {
+            renderList.push({
+              pts,
+              depth: avgDepth / 4,
+              color: colors[face.shade],
+              highlight: isTarget
+            });
+          }
+        }
+      });
+
+      // Painter's Algorithm (draw farthest faces first)
+      renderList.sort((a, b) => b.depth - a.depth);
+
+      for (const f of renderList) {
+        ctx.beginPath();
+        ctx.moveTo(f.pts[0].sx, f.pts[0].sy);
+        ctx.lineTo(f.pts[1].sx, f.pts[1].sy);
+        ctx.lineTo(f.pts[2].sx, f.pts[2].sy);
+        ctx.lineTo(f.pts[3].sx, f.pts[3].sy);
+        ctx.closePath();
+        ctx.fillStyle = f.color;
+        ctx.fill();
+        ctx.strokeStyle = f.highlight ? '#FFFFFF' : 'rgba(0,0,0,0.22)';
+        ctx.lineWidth = f.highlight ? 2.5 : 1;
+        ctx.stroke();
+      }
+
+      requestAnimationFrame(updateAndRender);
+    }
+
+    updateAndRender();
   </script>
 </body>
 </html>
